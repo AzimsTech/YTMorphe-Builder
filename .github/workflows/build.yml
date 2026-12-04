@@ -230,8 +230,15 @@ jobs:
             echo "has_changelog=false" >> $GITHUB_OUTPUT
           fi
 
-      - name: Install curl_cffi (Cloudflare bypass)
-        run: python3 -m pip install --user -q curl_cffi
+      - name: Install Cloudflare bypass (curl_cffi + Playwright)
+        run: |
+          python3 -m pip install --user -q --upgrade curl_cffi playwright
+          # Playwright reuses the runner's preinstalled Google Chrome. Only
+          # download Chromium when Chrome is unavailable.
+          if ! command -v google-chrome >/dev/null 2>&1 \
+             && ! command -v google-chrome-stable >/dev/null 2>&1; then
+            python3 -m playwright install --with-deps chromium
+          fi
 
       - name: Cache YT APK
         id: cache-apk
