@@ -326,10 +326,18 @@ jobs:
           # The "-N-" inside a variant slug is assigned by the source per
           # upload, so it can't be derived from the version: resolve it by
           # scraping the release page. The script retries with modern
-          # impersonation targets and a headless Chrome before falling back
+          # impersonation targets and a real Chrome before falling back
           # to the release page URL. ARCH / FALLBACK_ARCH come from the
           # workflow env, i.e. the same values given to apkmd.
-          URL="$(./get-apk-url.sh "$VERSION")#safeDownload"
+          #
+          # Prefer headful Chrome under Xvfb (preinstalled on runners) when
+          # the browser fallback is needed: Cloudflare fingerprints headless
+          # browsers more aggressively.
+          if command -v xvfb-run >/dev/null 2>&1; then
+            URL="$(APKURL_BROWSER_HEADFUL=1 xvfb-run -a ./get-apk-url.sh "$VERSION")#safeDownload"
+          else
+            URL="$(./get-apk-url.sh "$VERSION")#safeDownload"
+          fi
 
           # Output the URL
           echo "$URL"

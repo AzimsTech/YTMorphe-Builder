@@ -21,6 +21,7 @@ set -euo pipefail
 # Env:   ARCH          arch apkmd was asked for   (default: universal)
 #        FALLBACK_ARCH apkmd's fallbackArch       (default: arm64-v8a)
 #        APKURL_FORCE_BROWSER=1  skip curl_cffi and go straight to Chrome
+#        APKURL_BROWSER_HEADFUL=1  run Chrome with a UI (use with xvfb-run)
 #        APKURL_BROWSER_EXECUTABLE / APKURL_BROWSER_CHANNEL  override Chrome
 
 VERSION="${1:-}"
@@ -42,6 +43,8 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 CHALLENGE = ("Enable JavaScript and cookies to continue",
              "Just a moment...", "<title>Just a moment")
+BLOCKED = ("Sorry, you have been blocked",
+           "Attention Required! | Cloudflare")
 
 
 def fail(msg):
@@ -52,6 +55,10 @@ def fail(msg):
 
 def is_challenge(html):
     return any(marker in html for marker in CHALLENGE)
+
+
+def is_blocked(html):
+    return any(marker in html for marker in BLOCKED)
 
 
 def target_list():
@@ -96,7 +103,8 @@ def curl_fetch(url):
         except Exception as exc:
             last_error = exc
             continue
-        if resp.status_code == 200 and not is_challenge(resp.text):
+        if resp.status_code == 200 and not is_challenge(resp.text) \
+                and not is_blocked(resp.text):
             return resp.text, str(resp.url)
         last_error = RuntimeError(f"HTTP {resp.status_code} with {target}")
     raise last_error or RuntimeError("no impersonation target worked")
@@ -110,15 +118,16 @@ def browser_fetch(url):
     executable = os.environ.get("APKURL_BROWSER_EXECUTABLE")
     if executable:
         candidates.append(("exe", executable))
-    for channel in [
-        os.environ.get("APKURL_BROWSER_CHANNEL", ""),
-        "chrome",
-        "msedge",
-        "",
-    ]:
-        candidate = ("channel", channel) if channel else ("bundled", None)
-        if candidate not in candidates:
-            candidates.append(candidate)
+    channels = []
+    env_channel = os.environ.get("APKURL_BROWSER_CHANNEL", "")
+    if env_channel:
+        channels.append(env_channel)
+    for channel in ["chrome", "chromium", "msedge"]:
+        if channel not in channels:
+            channels.append(channel)
+    for channel in channels:
+        candidates.append(("channel", channel))
+    candidates.append(("bundled", None))
 
     last_error = None
     for kind, value in candidates:
@@ -155,17 +164,25 @@ def browser_fetch(url):
                 html = ""
                 while time.time() < deadline:
                     html = page.content()
+                    if is_blocked(html):
+                        raise RuntimeError("Cloudflare blocked the browser request")
                     if not is_challenge(html):
                         break
                     time.sleep(2)
                 html = page.content()
                 final_url = page.url
                 browser.close()
+                if is_blocked(html):
+                    raise RuntimeError("Cloudflare blocked the browser request")
                 if is_challenge(html):
                     raise RuntimeError("the Cloudflare challenge did not clear")
                 return html, final_url
         except Exception as exc:
             last_error = exc
+            print(
+                f"⚠️ browser fallback via {kind} {value or 'bundled'} failed: {exc}",
+                file=sys.stderr,
+            )
     raise RuntimeError(f"all browser fallbacks failed: {last_error}")
 
 
@@ -315,6 +332,8 @@ try:
 except Exception as exc:
     fail(f"could not fetch {RELEASE_URL} ({exc})")
 
+if is_blocked(html):
+    fail("Cloudflare blocked the request")
 if is_challenge(html):
     fail("the site served a Cloudflare challenge instead of the release page")
 
