@@ -10,14 +10,18 @@ set -euo pipefail
 # what apkmd actually downloads is selected (arch + nodpi + APK type, mirroring
 # apkmd's getFilteredVariant() with its DEFAULT_APP_OPTIONS).
 #
-# Prints the URL on stdout; logs go to stderr. Never fails the caller: if the
-# page is Cloudflare-challenged, python3 is missing, or no row matches, it
-# falls back to the release page, whose slug is derived from the version
-# (same construction as apkmd's makeVariantsUrl()).
+# Prints the URL on stdout; logs go to stderr. Never fails the caller: it
+# tries modern curl_cffi impersonation targets and then a headless Chrome
+# (Playwright) if Cloudflare still challenges the request. If everything is
+# blocked, python3 is missing, or no row matches, it falls back to the release
+# page, whose slug is derived from the version (same construction as apkmd's
+# makeVariantsUrl()).
 #
 # Usage: get-apk-url.sh 21.43.523
 # Env:   ARCH          arch apkmd was asked for   (default: universal)
 #        FALLBACK_ARCH apkmd's fallbackArch       (default: arm64-v8a)
+#        APKURL_FORCE_BROWSER=1  skip curl_cffi and go straight to Chrome
+#        APKURL_BROWSER_EXECUTABLE / APKURL_BROWSER_CHANNEL  override Chrome
 
 VERSION="${1:-}"
 [ -n "$VERSION" ] || { echo "❌ Usage: $0 <version>" >&2; exit 1; }
@@ -27,8 +31,10 @@ version_dash="${VERSION//./-}"
 release_url="https://www.apkmirror.com/apk/google-inc/youtube/youtube-${version_dash}-release/"
 
 url=$(python3 - "$release_url" "${ARCH:-universal}" "${FALLBACK_ARCH:-arm64-v8a}" <<'PY'
+import os
 import re
 import sys
+import time
 from html.parser import HTMLParser
 
 RELEASE_URL, ARCH, FALLBACK_ARCH = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -44,22 +50,150 @@ def fail(msg):
     sys.exit(0)
 
 
+def is_challenge(html):
+    return any(marker in html for marker in CHALLENGE)
+
+
+def target_list():
+    """Newest curl_cffi impersonation targets, mirroring apkmd."""
+    names = []
+    try:
+        from curl_cffi.requests.impersonate import BrowserTypeLiteral
+        names = list(BrowserTypeLiteral.__args__)
+    except Exception:
+        pass
+
+    def version(name):
+        match = re.fullmatch(r"chrome(\d+)", name)
+        return int(match.group(1)) if match else -1
+
+    modern = sorted(
+        [n for n in names if re.fullmatch(r"chrome\d+", n) and version(n) >= 120],
+        key=version,
+        reverse=True,
+    )
+    ordered = []
+    for name in ["chrome"] + modern[:4] + [
+        "firefox147", "firefox144", "safari260", "safari184",
+    ]:
+        if (name == "chrome" or name in names) and name not in ordered:
+            ordered.append(name)
+    return ordered or ["chrome"]
+
+
+def curl_fetch(url):
+    from curl_cffi import requests
+
+    last_error = None
+    for target in target_list():
+        try:
+            resp = requests.get(
+                url,
+                impersonate=target,
+                timeout=30,
+                headers={"Accept-Language": "en-US,en;q=0.9"},
+            )
+        except Exception as exc:
+            last_error = exc
+            continue
+        if resp.status_code == 200 and not is_challenge(resp.text):
+            return resp.text, str(resp.url)
+        last_error = RuntimeError(f"HTTP {resp.status_code} with {target}")
+    raise last_error or RuntimeError("no impersonation target worked")
+
+
+def browser_fetch(url):
+    """Let a real Chrome clear the managed challenge, like apkmd does."""
+    from playwright.sync_api import sync_playwright
+
+    candidates = []
+    executable = os.environ.get("APKURL_BROWSER_EXECUTABLE")
+    if executable:
+        candidates.append(("exe", executable))
+    for channel in [
+        os.environ.get("APKURL_BROWSER_CHANNEL", ""),
+        "chrome",
+        "msedge",
+        "",
+    ]:
+        candidate = ("channel", channel) if channel else ("bundled", None)
+        if candidate not in candidates:
+            candidates.append(candidate)
+
+    last_error = None
+    for kind, value in candidates:
+        try:
+            with sync_playwright() as playwright:
+                options = {
+                    "headless": os.environ.get("APKURL_BROWSER_HEADFUL") != "1",
+                    "args": [
+                        "--disable-blink-features=AutomationControlled",
+                        "--no-sandbox",
+                        "--disable-dev-shm-usage",
+                    ],
+                }
+                if kind == "exe":
+                    options["executable_path"] = value
+                elif kind == "channel":
+                    options["channel"] = value
+
+                browser = playwright.chromium.launch(**options)
+                context = browser.new_context(
+                    locale="en-US",
+                    viewport={"width": 1366, "height": 900},
+                )
+                page = context.new_page()
+                page.add_init_script(
+                    """
+                    Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+                    Object.defineProperty(navigator, 'languages', {get: () => ['en-US', 'en']});
+                    window.chrome = window.chrome || { runtime: {} };
+                    """
+                )
+                page.goto(url, wait_until="domcontentloaded", timeout=120000)
+                deadline = time.time() + 90
+                html = ""
+                while time.time() < deadline:
+                    html = page.content()
+                    if not is_challenge(html):
+                        break
+                    time.sleep(2)
+                html = page.content()
+                final_url = page.url
+                browser.close()
+                if is_challenge(html):
+                    raise RuntimeError("the Cloudflare challenge did not clear")
+                return html, final_url
+        except Exception as exc:
+            last_error = exc
+    raise RuntimeError(f"all browser fallbacks failed: {last_error}")
+
+
+def urllib_fetch(url):
+    import urllib.request
+
+    req = urllib.request.Request(
+        url, headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return resp.read().decode("utf-8", "replace"), resp.geturl()
+
+
 def fetch(url):
     """Return (html, final_url) following redirects (apkmd does the same)."""
-    try:
-        from curl_cffi import requests
-    except ImportError:
-        import urllib.request
-        req = urllib.request.Request(
-            url, headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return resp.read().decode("utf-8", "replace"), resp.geturl()
-
-    resp = requests.get(url, impersonate="chrome", timeout=30,
-                        headers={"Accept-Language": "en-US,en;q=0.9"})
-    if resp.status_code != 200:
-        raise RuntimeError(f"HTTP {resp.status_code}")
-    return resp.text, str(resp.url)
+    errors = []
+    attempts = [
+        ("curl_cffi", curl_fetch),
+        ("browser", browser_fetch),
+        ("urllib", urllib_fetch),
+    ]
+    if os.environ.get("APKURL_FORCE_BROWSER") == "1":
+        attempts = attempts[1:]
+    for name, func in attempts:
+        try:
+            return func(url)
+        except Exception as exc:
+            errors.append(f"{name}: {exc}")
+    raise RuntimeError(" | ".join(errors))
 
 
 def norm(text):
@@ -181,7 +315,7 @@ try:
 except Exception as exc:
     fail(f"could not fetch {RELEASE_URL} ({exc})")
 
-if any(challenge in html for challenge in CHALLENGE):
+if is_challenge(html):
     fail("the site served a Cloudflare challenge instead of the release page")
 
 # Single-variant apps redirect straight to the variant page (apkmd's

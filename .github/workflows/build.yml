@@ -325,8 +325,9 @@ jobs:
         run: |
           # The "-N-" inside a variant slug is assigned by the source per
           # upload, so it can't be derived from the version: resolve it by
-          # scraping the release page (falls back to the release page URL
-          # when the request is blocked). ARCH / FALLBACK_ARCH come from the
+          # scraping the release page. The script retries with modern
+          # impersonation targets and a headless Chrome before falling back
+          # to the release page URL. ARCH / FALLBACK_ARCH come from the
           # workflow env, i.e. the same values given to apkmd.
           URL="$(./get-apk-url.sh "$VERSION")#safeDownload"
 
