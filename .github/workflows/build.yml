@@ -318,26 +318,53 @@ jobs:
               ${{ env.DOWNLOADS_DIR }}/yt-*.apk --keystore ${{ env.KEYSTORE_NAME }} \
               -o "${{ steps.set-filename.outputs.filename }}"
 
+      - name: Cache APK URL
+        id: cache-apk-url
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.DOWNLOADS_DIR }}/yt-${{ steps.yt-version.outputs.version }}.url
+          key: apk-url-${{ steps.yt-version.outputs.version }}
+
       - name: Generate APK url
         id: generate-apk-url
         env:
           VERSION: ${{ steps.yt-version.outputs.version }}
         run: |
-          # The "-N-" inside a variant slug is assigned by the source per
-          # upload, so it can't be derived from the version. get-apk-url.sh
-          # asks apkmd's `url` command to resolve it, so this step shares
-          # apkmd's variant selection and Cloudflare handling. ARCH /
-          # FALLBACK_ARCH come from the workflow env, i.e. the same values
-          # given to apkmd.
-          #
-          # Prefer headful Chrome under Xvfb (preinstalled on runners) when
-          # apkmd's browser fallback is needed: Cloudflare fingerprints
-          # headless browsers more aggressively.
-          if command -v xvfb-run >/dev/null 2>&1; then
-            URL="$(APKMD_BROWSER_HEADFUL=1 xvfb-run -a ./get-apk-url.sh "$VERSION")#safeDownload"
-          else
-            URL="$(./get-apk-url.sh "$VERSION")#safeDownload"
+          URL_FILE="${{ env.DOWNLOADS_DIR }}/yt-${VERSION}.url"
+          SOURCE_URL=""
+          if [[ -f "$URL_FILE" ]]; then
+            SOURCE_URL="$(cat "$URL_FILE")"
           fi
+
+          if [[ "$SOURCE_URL" == https://www.apkmirror.com/apk/*android-apk-download* ]]; then
+            echo "Using cached APK URL: $SOURCE_URL"
+          else
+            # The "-N-" inside a variant slug is assigned by the source per
+            # upload, so it can't be derived from the version. get-apk-url.sh
+            # asks apkmd's `url` command to resolve it, so this step shares
+            # apkmd's variant selection and Cloudflare handling. ARCH /
+            # FALLBACK_ARCH come from the workflow env, i.e. the same values
+            # given to apkmd.
+            #
+            # Prefer headful Chrome under Xvfb (preinstalled on runners) when
+            # apkmd's browser fallback is needed: Cloudflare fingerprints
+            # headless browsers more aggressively.
+            if command -v xvfb-run >/dev/null 2>&1; then
+              SOURCE_URL="$(APKMD_BROWSER_HEADFUL=1 xvfb-run -a ./get-apk-url.sh "$VERSION")"
+            else
+              SOURCE_URL="$(./get-apk-url.sh "$VERSION")"
+            fi
+
+            # Only cache a real variant page. A release-page fallback is
+            # transient (e.g. Cloudflare blocked the request) and must be
+            # retried on the next run instead of becoming sticky.
+            if [[ "$SOURCE_URL" == https://www.apkmirror.com/apk/*android-apk-download* ]]; then
+              mkdir -p "${{ env.DOWNLOADS_DIR }}"
+              printf '%s\n' "$SOURCE_URL" > "$URL_FILE"
+            fi
+          fi
+
+          URL="${SOURCE_URL}#safeDownload"
 
           # Output the URL
           echo "$URL"
