@@ -247,6 +247,13 @@ jobs:
           path: ${{ env.DOWNLOADS_DIR }}/yt-${{ steps.yt-version.outputs.version }}.apk
           key: ${{ steps.yt-version.outputs.version }}
 
+      - name: Cache APK URL
+        id: cache-apk-url
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.DOWNLOADS_DIR }}/yt-${{ steps.yt-version.outputs.version }}.url
+          key: apk-url-${{ steps.yt-version.outputs.version }}
+
       - name: Download YT APK
         if: steps.cache-apk.outputs.cache-hit != 'true'
         run: |
@@ -269,7 +276,18 @@ jobs:
             ]
           }
           EOF
-          ./apkmd apps.json
+          # Downloading already resolves the variant page, so ask apkmd to
+          # write that URL out instead of resolving it again later.
+          ./apkmd apps.json --url-file urls.json
+
+          SOURCE_URL=""
+          if [[ -f urls.json ]]; then
+            SOURCE_URL="$(jq -r '.["google-inc/youtube"] // empty' urls.json 2>/dev/null || true)"
+          fi
+          if [[ "$SOURCE_URL" == https://www.apkmirror.com/apk/*android-apk-download* ]]; then
+            mkdir -p "${{ env.DOWNLOADS_DIR }}"
+            printf '%s\n' "$SOURCE_URL" > "${{ env.DOWNLOADS_DIR }}/yt-${VERSION}.url"
+          fi
 
       - name: Cache ${{ env.BRAND }} keystore
         id: cache-keystore
@@ -318,13 +336,6 @@ jobs:
               ${{ env.DOWNLOADS_DIR }}/yt-*.apk --keystore ${{ env.KEYSTORE_NAME }} \
               -o "${{ steps.set-filename.outputs.filename }}"
 
-      - name: Cache APK URL
-        id: cache-apk-url
-        uses: actions/cache@v6
-        with:
-          path: ${{ env.DOWNLOADS_DIR }}/yt-${{ steps.yt-version.outputs.version }}.url
-          key: apk-url-${{ steps.yt-version.outputs.version }}
-
       - name: Generate APK url
         id: generate-apk-url
         env:
@@ -337,14 +348,12 @@ jobs:
           fi
 
           if [[ "$SOURCE_URL" == https://www.apkmirror.com/apk/*android-apk-download* ]]; then
-            echo "Using cached APK URL: $SOURCE_URL"
+            echo "Using resolved APK URL: $SOURCE_URL"
           else
-            # The "-N-" inside a variant slug is assigned by the source per
-            # upload, so it can't be derived from the version. get-apk-url.sh
-            # asks apkmd's `url` command to resolve it, so this step shares
-            # apkmd's variant selection and Cloudflare handling. ARCH /
-            # FALLBACK_ARCH come from the workflow env, i.e. the same values
-            # given to apkmd.
+            # Fallback for when the download step didn't run (APK cache hit
+            # with no URL cache). The "-N-" inside a variant slug is assigned
+            # by the source per upload, so it can't be derived from the
+            # version; get-apk-url.sh asks apkmd's `url` command to resolve it.
             #
             # Prefer headful Chrome under Xvfb (preinstalled on runners) when
             # apkmd's browser fallback is needed: Cloudflare fingerprints
@@ -364,7 +373,13 @@ jobs:
             fi
           fi
 
-          URL="${SOURCE_URL}#safeDownload"
+          # Only a variant page has a #safeDownload anchor. Appending it to
+          # the release-page fallback would produce a meaningless link.
+          if [[ "$SOURCE_URL" == https://www.apkmirror.com/apk/*android-apk-download* ]]; then
+            URL="${SOURCE_URL}#safeDownload"
+          else
+            URL="$SOURCE_URL"
+          fi
 
           # Output the URL
           echo "$URL"
