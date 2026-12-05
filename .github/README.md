@@ -24,7 +24,7 @@
 | [`fetch-yt-ver.sh`](../fetch-yt-ver.sh)   | Uses the variant's CLI to extract and print the latest supported YT version from its patches                                                                        |
 | [`get-apkmd.sh`](../get-apkmd.sh)      | Fetch the latest apkmd binary release from [its GitHub repo][apkmd-url], download it, save it as apkmd, and make it executable. |
 | [`get-keystore.sh`](../get-keystore.sh)      | Fetch the existing keystore from the release, download it and store in cache. |
-| [`get-apk-url.sh`](../get-apk-url.sh) | Resolve the variant page URL (universal/nodpi/APK) for a YT version by scraping the release page's variants table, falling back to the release page URL. |
+| [`get-apk-url.sh`](../get-apk-url.sh) | Resolve the variant page URL (universal/nodpi/APK) for a YT version via `apkmd url`, falling back to the release page URL. |
 
 Per-variant settings (CLI repo, release channel, flags, keystore name, tag suffix) live in [`variants/morphe.env`](../variants/morphe.env) and [`variants/morphe-stable.env`](../variants/morphe-stable.env).
 
