@@ -51,6 +51,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           INPUT_VARIANT: ${{ github.event.inputs.variant }}
         run: |
+          set -euo pipefail
           selected=()
 
           if [ "$EVENT" = "workflow_dispatch" ]; then
@@ -62,21 +63,32 @@ jobs:
           else
             for v in morphe morphe-stable; do
               . "variants/$v.env"
-              latest=$(VARIANT="$v" ./"$PATCHES_SCRIPT" --version-only || true)
+              # A failed lookup must fail the run: treating it as "no new
+              # version" is what made past runs skip silently and report green.
+              if ! latest=$(VARIANT="$v" ./"$PATCHES_SCRIPT" --version-only); then
+                echo "::error::Could not resolve the latest $v patches version from ${PATCHES_REPO}; refusing to skip the build."
+                exit 1
+              fi
+              if [ -z "$latest" ]; then
+                echo "::error::Empty patches version for $v from ${PATCHES_REPO}."
+                exit 1
+              fi
+
               current=$(git tag -l "*-${TAG_SUFFIX}" --sort=-version:refname | head -n1 || true)
               current="${current%-${TAG_SUFFIX}}"
 
-              if [ -n "$latest" ] && [ "$latest" != "$current" ]; then
+              if [ "$latest" != "$current" ]; then
                 selected+=("$v")
                 echo "build $v (latest=$latest, current=${current:-none})"
               else
-                echo "skip $v (latest=${latest:-none}, current=${current:-none})"
+                echo "skip $v (latest=$latest, current=${current:-none})"
               fi
             done
           fi
 
           if [ "${#selected[@]}" -eq 0 ]; then
             matrix='[]'
+            echo "::notice::Upstream patches unchanged; nothing to build."
           else
             matrix=$(printf '%s\n' "${selected[@]}" | jq -R . | jq -c -s .)
           fi
