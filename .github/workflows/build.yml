@@ -12,7 +12,9 @@ on:
           - morphe-stable
         default: all
   schedule:
-    - cron: '0 19 * * *'  # Daily build at 7:00 PM MYT
+    # Minute 0 is the slot GitHub delays the most (the start of every hour is
+    # peak Actions load), so the daily run is pinned to 19:17 MYT instead.
+    - cron: '17 19 * * *'
       timezone: 'Asia/Kuala_Lumpur'
 
 permissions:
