@@ -317,8 +317,10 @@ jobs:
       - name: Download keystore from latest release
         id: download-keystore
         if: steps.cache-keystore.outputs.cache-hit != 'true'
-        continue-on-error: true
         run: |
+          # A failed lookup must fail the run. With continue-on-error the next
+          # step would patch without --keystore, generate a new key and publish
+          # it, silently breaking upgrades for every installed copy.
           ./get-keystore.sh "${{ github.repository }}" "${{ env.KEYSTORE_NAME }}"
           echo "keystore_found=true" >> $GITHUB_OUTPUT
 
